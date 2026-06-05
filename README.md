@@ -239,14 +239,17 @@ npm run lint
 ### Project Structure
 
 ```
-camunda-reference/
+sample-migrate-camunda-to-step-functions/
 ├── media-processing.bpmn              # Camunda 7 BPMN (the "before")
 ├── media-processing.asl.json          # Step Functions ASL (the "after")
 ├── media-processing-stack.ts          # CDK v2 infrastructure
+├── bin/
+│   └── app.ts                         # CDK app entrypoint
 ├── stepfunctions-lambdas/
 │   ├── shared/                        # Shared modules (DRY)
 │   │   ├── types.ts                   # Type definitions
 │   │   ├── errors.ts                  # Custom error classes
+│   │   ├── logger.ts                  # Structured logging
 │   │   ├── media-classifier.ts        # File type classification
 │   │   ├── workflow-state.ts          # DynamoDB state management
 │   │   └── index.ts                   # Barrel export
@@ -255,12 +258,20 @@ camunda-reference/
 │   ├── transcode-video.ts            # Video transcoding via MediaConvert
 │   ├── transcode-audio.ts            # Audio transcoding via MediaConvert
 │   └── workflow-completion.ts         # Verify + publish completion
+├── advanced-patterns/                  # Advanced migration patterns
+│   ├── human-task-approval/           # Callback token pattern
+│   ├── inclusive-gateway/             # OR-join workaround
+│   ├── non-interrupting-reminder/     # EventBridge Scheduler pattern
+│   └── saga-compensation/            # Saga rollback pattern
 ├── tests/
 │   ├── unit/                          # Unit tests (mocked AWS)
 │   └── integration/                   # End-to-end flow tests
+├── camunda-construct-mapping.md       # Complete BPMN → ASL mapping table
+├── DESIGN_PATTERNS.md                 # 12 design patterns catalog
 ├── package.json
 ├── tsconfig.json
-└── jest.config.ts
+├── jest.config.js
+└── cdk.json
 ```
 
 ---
