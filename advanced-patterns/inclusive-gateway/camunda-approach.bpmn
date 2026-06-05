@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_InclusiveGateway"
+                  targetNamespace="http://bpmn.io/schema/bpmn">
+
+  <!--
+    Camunda Inclusive Gateway (OR) Pattern: Order Notification
+    
+    In Camunda, an Inclusive Gateway (OR-split/OR-join):
+    1. OR-Split: Evaluates ALL outgoing conditions — activates every branch
+       where the condition is true (one, some, or all branches)
+    2. OR-Join: Waits for all ACTIVE incoming branches to complete
+       (dynamically determined based on which paths were taken)
+    
+    This is fundamentally different from:
+    - Exclusive Gateway (XOR): exactly ONE branch taken
+    - Parallel Gateway (AND): ALL branches always taken
+    
+    Use case: After an order is placed, send notifications based on order properties:
+    - High-value orders (>$1000) → notify sales team
+    - International orders → notify customs/shipping
+    - All orders → send customer confirmation
+    
+    A $2000 international order triggers ALL THREE branches.
+    A $50 domestic order triggers ONLY the customer confirmation.
+    The OR-join waits for whichever branches were activated.
+    
+    Step Functions has NO equivalent of "wait for only the active branches."
+  -->
+
+  <bpmn:process id="Process_OrderNotification" name="Order Notification (Inclusive)" isExecutable="true">
+
+    <bpmn:startEvent id="Start" name="Order Placed">
+      <bpmn:outgoing>Flow_ToSplit</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- Inclusive Gateway: OR-Split -->
+    <bpmn:inclusiveGateway id="Gateway_Split" name="Notification Conditions">
+      <bpmn:incoming>Flow_ToSplit</bpmn:incoming>
+      <bpmn:outgoing>Flow_HighValue</bpmn:outgoing>
+      <bpmn:outgoing>Flow_International</bpmn:outgoing>
+      <bpmn:outgoing>Flow_AllOrders</bpmn:outgoing>
+    </bpmn:inclusiveGateway>
+
+    <!-- Branch 1: High-value orders only -->
+    <bpmn:serviceTask id="Task_NotifySales" name="Notify Sales Team"
+                      camunda:type="external" camunda:topic="notify-sales">
+      <bpmn:incoming>Flow_HighValue</bpmn:incoming>
+      <bpmn:outgoing>Flow_SalesToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Branch 2: International orders only -->
+    <bpmn:serviceTask id="Task_NotifyCustoms" name="Notify Customs"
+                      camunda:type="external" camunda:topic="notify-customs">
+      <bpmn:incoming>Flow_International</bpmn:incoming>
+      <bpmn:outgoing>Flow_CustomsToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Branch 3: All orders (default) -->
+    <bpmn:serviceTask id="Task_SendConfirmation" name="Send Customer Confirmation"
+                      camunda:type="external" camunda:topic="send-confirmation">
+      <bpmn:incoming>Flow_AllOrders</bpmn:incoming>
+      <bpmn:outgoing>Flow_ConfirmToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Inclusive Gateway: OR-Join (waits for active branches only) -->
+    <bpmn:inclusiveGateway id="Gateway_Join" name="All Notifications Sent">
+      <bpmn:incoming>Flow_SalesToJoin</bpmn:incoming>
+      <bpmn:incoming>Flow_CustomsToJoin</bpmn:incoming>
+      <bpmn:incoming>Flow_ConfirmToJoin</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEnd</bpmn:outgoing>
+    </bpmn:inclusiveGateway>
+
+    <bpmn:endEvent id="End" name="Notifications Complete">
+      <bpmn:incoming>Flow_ToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- Sequence Flows with conditions -->
+    <bpmn:sequenceFlow id="Flow_ToSplit" sourceRef="Start" targetRef="Gateway_Split" />
+
+    <bpmn:sequenceFlow id="Flow_HighValue" sourceRef="Gateway_Split" targetRef="Task_NotifySales">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${orderTotal > 1000}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <bpmn:sequenceFlow id="Flow_International" sourceRef="Gateway_Split" targetRef="Task_NotifyCustoms">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${isInternational == true}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+
+    <!-- Default flow: always taken -->
+    <bpmn:sequenceFlow id="Flow_AllOrders" sourceRef="Gateway_Split" targetRef="Task_SendConfirmation" />
+
+    <bpmn:sequenceFlow id="Flow_SalesToJoin" sourceRef="Task_NotifySales" targetRef="Gateway_Join" />
+    <bpmn:sequenceFlow id="Flow_CustomsToJoin" sourceRef="Task_NotifyCustoms" targetRef="Gateway_Join" />
+    <bpmn:sequenceFlow id="Flow_ConfirmToJoin" sourceRef="Task_SendConfirmation" targetRef="Gateway_Join" />
+    <bpmn:sequenceFlow id="Flow_ToEnd" sourceRef="Gateway_Join" targetRef="End" />
+
+  </bpmn:process>
+
+</bpmn:definitions>

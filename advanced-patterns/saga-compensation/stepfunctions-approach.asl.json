@@ -1,0 +1,146 @@
+{
+  "Comment": "Saga Compensation Pattern — Step Functions equivalent of Camunda compensation boundary events. Each step has an explicit rollback state in the Catch path. Rollback executes in reverse order.",
+  "StartAt": "ReserveInventory",
+  "States": {
+    "ReserveInventory": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:reserve-inventory",
+      "Parameters": {
+        "orderId.$": "$.orderId",
+        "items.$": "$.items"
+      },
+      "ResultPath": "$.reservationResult",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "OrderFailed",
+          "ResultPath": "$.error",
+          "Comment": "No compensation needed — nothing to undo yet"
+        }
+      ],
+      "Next": "ChargePayment"
+    },
+
+    "ChargePayment": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:charge-payment",
+      "Parameters": {
+        "orderId.$": "$.orderId",
+        "amount.$": "$.totalAmount",
+        "paymentMethod.$": "$.paymentMethod"
+      },
+      "ResultPath": "$.paymentResult",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "RollbackInventory",
+          "ResultPath": "$.error",
+          "Comment": "Payment failed → must release inventory (1 step to undo)"
+        }
+      ],
+      "Next": "ShipOrder"
+    },
+
+    "ShipOrder": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:ship-order",
+      "Parameters": {
+        "orderId.$": "$.orderId",
+        "items.$": "$.items",
+        "shippingAddress.$": "$.shippingAddress",
+        "reservationId.$": "$.reservationResult.reservationId"
+      },
+      "ResultPath": "$.shippingResult",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 1,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "RollbackPayment",
+          "ResultPath": "$.error",
+          "Comment": "Shipping failed → must refund payment AND release inventory (2 steps to undo)"
+        }
+      ],
+      "Next": "OrderFulfilled"
+    },
+
+    "OrderFulfilled": {
+      "Type": "Succeed",
+      "Comment": "All steps completed successfully — no compensation needed"
+    },
+
+    "RollbackPayment": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:refund-payment",
+      "Comment": "Compensation step: Refund the payment (reverse of ChargePayment)",
+      "Parameters": {
+        "orderId.$": "$.orderId",
+        "paymentId.$": "$.paymentResult.paymentId",
+        "amount.$": "$.totalAmount",
+        "reason": "Shipping failed — automatic saga compensation"
+      },
+      "ResultPath": "$.refundResult",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 5,
+          "BackoffRate": 2,
+          "Comment": "Aggressive retry on compensation — must not leave money charged"
+        }
+      ],
+      "Next": "RollbackInventory"
+    },
+
+    "RollbackInventory": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:release-inventory",
+      "Comment": "Compensation step: Release the reserved inventory (reverse of ReserveInventory)",
+      "Parameters": {
+        "orderId.$": "$.orderId",
+        "reservationId.$": "$.reservationResult.reservationId",
+        "reason": "Order failed — automatic saga compensation"
+      },
+      "ResultPath": "$.releaseResult",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 5,
+          "BackoffRate": 2,
+          "Comment": "Aggressive retry on compensation — must not leave inventory locked"
+        }
+      ],
+      "Next": "OrderFailed"
+    },
+
+    "OrderFailed": {
+      "Type": "Fail",
+      "Error": "OrderFailed",
+      "Cause": "Order fulfillment failed. Compensation steps executed to undo completed work."
+    }
+  },
+  "TimeoutSeconds": 300
+}

@@ -1,0 +1,105 @@
+{
+  "Comment": "Non-Interrupting Reminder Pattern — Step Functions workaround for Camunda's non-interrupting timer boundary event. Uses a Parallel state where one branch waits for the human task and the other sends periodic reminders. When the task completes, the entire Parallel state completes (reminder branch is canceled).",
+  "StartAt": "ReviewWithReminders",
+  "States": {
+    "ReviewWithReminders": {
+      "Type": "Parallel",
+      "Comment": "Simulates non-interrupting timer. Both branches run concurrently. When Branch 1 (the actual task) completes, the Parallel state moves on — effectively canceling the reminder loop in Branch 2.",
+      "Branches": [
+        {
+          "StartAt": "WaitForReview",
+          "Comment": "Branch 1: The actual human task (equivalent to the Camunda User Task)",
+          "States": {
+            "WaitForReview": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+              "Parameters": {
+                "FunctionName": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:request-document-review",
+                "Payload": {
+                  "taskToken.$": "$$.Task.Token",
+                  "documentId.$": "$.documentId",
+                  "reviewer.$": "$.reviewer"
+                }
+              },
+              "TimeoutSeconds": 86400,
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "WaitBeforeFirstReminder",
+          "Comment": "Branch 2: Reminder loop (equivalent to non-interrupting timer R3/PT1H). Sends up to 3 reminders, one per hour. This branch never 'completes' naturally — it's canceled when Branch 1 finishes.",
+          "States": {
+            "WaitBeforeFirstReminder": {
+              "Type": "Wait",
+              "Seconds": 3600,
+              "Comment": "Wait 1 hour before first reminder (PT1H)",
+              "Next": "SendReminder1"
+            },
+            "SendReminder1": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:send-review-reminder",
+              "Parameters": {
+                "documentId.$": "$.documentId",
+                "reviewer.$": "$.reviewer",
+                "reminderNumber": 1,
+                "message": "Reminder: Document review pending for 1 hour"
+              },
+              "ResultPath": null,
+              "Next": "WaitBeforeSecondReminder"
+            },
+            "WaitBeforeSecondReminder": {
+              "Type": "Wait",
+              "Seconds": 3600,
+              "Next": "SendReminder2"
+            },
+            "SendReminder2": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:send-review-reminder",
+              "Parameters": {
+                "documentId.$": "$.documentId",
+                "reviewer.$": "$.reviewer",
+                "reminderNumber": 2,
+                "message": "Reminder: Document review pending for 2 hours"
+              },
+              "ResultPath": null,
+              "Next": "WaitBeforeThirdReminder"
+            },
+            "WaitBeforeThirdReminder": {
+              "Type": "Wait",
+              "Seconds": 3600,
+              "Next": "SendReminder3"
+            },
+            "SendReminder3": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:send-review-reminder",
+              "Parameters": {
+                "documentId.$": "$.documentId",
+                "reviewer.$": "$.reviewer",
+                "reminderNumber": 3,
+                "message": "URGENT: Document review pending for 3 hours — escalating"
+              },
+              "ResultPath": null,
+              "Next": "WaitForever"
+            },
+            "WaitForever": {
+              "Type": "Wait",
+              "Seconds": 86400,
+              "Comment": "Wait indefinitely (24h) — this state will be canceled when Branch 1 completes. This prevents the Parallel state from completing due to Branch 2 finishing first.",
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultSelector": {
+        "reviewResult.$": "$[0]"
+      },
+      "Next": "ReviewComplete"
+    },
+
+    "ReviewComplete": {
+      "Type": "Succeed"
+    }
+  },
+  "TimeoutSeconds": 172800
+}

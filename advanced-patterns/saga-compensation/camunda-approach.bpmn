@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  id="Definitions_Saga"
+                  targetNamespace="http://bpmn.io/schema/bpmn">
+
+  <!--
+    Camunda Saga Pattern: Order Fulfillment
+    
+    In Camunda, compensation is declarative:
+    1. Each service task has a compensation boundary event
+    2. Each compensation event links to a compensation handler (undo task)
+    3. When a later step fails, the engine automatically triggers compensation
+       for all previously completed steps — in reverse order
+    
+    Flow: Reserve Inventory → Charge Payment → Ship Order
+    If Ship Order fails: engine auto-calls Refund Payment → Release Inventory
+  -->
+
+  <bpmn:process id="Process_OrderFulfillment" name="Order Fulfillment (Saga)" isExecutable="true">
+
+    <bpmn:startEvent id="Start" name="Order Received">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- Step 1: Reserve Inventory -->
+    <bpmn:serviceTask id="Task_ReserveInventory" name="Reserve Inventory"
+                      camunda:type="external" camunda:topic="reserve-inventory">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Compensation: Release Inventory -->
+    <bpmn:boundaryEvent id="Compensate_Inventory" attachedToRef="Task_ReserveInventory">
+      <bpmn:compensateEventDefinition />
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_ReleaseInventory" name="Release Inventory"
+                      camunda:type="external" camunda:topic="release-inventory"
+                      isForCompensation="true" />
+
+    <!-- Step 2: Charge Payment -->
+    <bpmn:serviceTask id="Task_ChargePayment" name="Charge Payment"
+                      camunda:type="external" camunda:topic="charge-payment">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Compensation: Refund Payment -->
+    <bpmn:boundaryEvent id="Compensate_Payment" attachedToRef="Task_ChargePayment">
+      <bpmn:compensateEventDefinition />
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_RefundPayment" name="Refund Payment"
+                      camunda:type="external" camunda:topic="refund-payment"
+                      isForCompensation="true" />
+
+    <!-- Step 3: Ship Order (can fail) -->
+    <bpmn:serviceTask id="Task_ShipOrder" name="Ship Order"
+                      camunda:type="external" camunda:topic="ship-order">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Error boundary on Ship Order triggers compensation -->
+    <bpmn:boundaryEvent id="Error_ShipFailed" attachedToRef="Task_ShipOrder">
+      <bpmn:errorEventDefinition errorRef="Error_ShippingFailed" />
+      <bpmn:outgoing>Flow_ToCompensate</bpmn:outgoing>
+    </bpmn:boundaryEvent>
+
+    <!-- Compensation throw event: triggers all compensation handlers -->
+    <bpmn:intermediateThrowEvent id="Event_TriggerCompensation" name="Compensate All">
+      <bpmn:incoming>Flow_ToCompensate</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToFailed</bpmn:outgoing>
+      <bpmn:compensateEventDefinition />
+    </bpmn:intermediateThrowEvent>
+
+    <bpmn:endEvent id="End_Success" name="Order Fulfilled">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:endEvent id="End_Failed" name="Order Failed (Compensated)">
+      <bpmn:incoming>Flow_ToFailed</bpmn:incoming>
+      <bpmn:errorEventDefinition errorRef="Error_OrderFailed" />
+    </bpmn:endEvent>
+
+    <!-- Sequence Flows -->
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="Task_ReserveInventory" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Task_ReserveInventory" targetRef="Task_ChargePayment" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Task_ChargePayment" targetRef="Task_ShipOrder" />
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Task_ShipOrder" targetRef="End_Success" />
+    <bpmn:sequenceFlow id="Flow_ToCompensate" sourceRef="Error_ShipFailed" targetRef="Event_TriggerCompensation" />
+    <bpmn:sequenceFlow id="Flow_ToFailed" sourceRef="Event_TriggerCompensation" targetRef="End_Failed" />
+
+  </bpmn:process>
+
+  <bpmn:error id="Error_ShippingFailed" name="Shipping Failed" errorCode="SHIPPING_FAILED" />
+  <bpmn:error id="Error_OrderFailed" name="Order Failed" errorCode="ORDER_FAILED" />
+
+</bpmn:definitions>

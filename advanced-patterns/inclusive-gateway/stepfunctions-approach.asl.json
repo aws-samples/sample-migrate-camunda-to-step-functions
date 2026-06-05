@@ -1,0 +1,106 @@
+{
+  "Comment": "Inclusive Gateway (OR) Pattern — Step Functions workaround for Camunda's inclusive gateway. Uses a Parallel state where each branch has a Choice that either executes the task or immediately succeeds (skip). The Parallel state always waits for ALL branches, but branches that don't meet their condition complete instantly via the Skip state.",
+  "StartAt": "ProcessAllNotifications",
+  "States": {
+    "ProcessAllNotifications": {
+      "Type": "Parallel",
+      "Comment": "Simulates Inclusive Gateway OR-split/OR-join. All branches run, but each branch checks its condition and skips if not met. The Parallel state waits for all branches (including skipped ones), which completes instantly for skipped branches — effectively mimicking 'wait for active branches only'.",
+      "Branches": [
+        {
+          "StartAt": "CheckHighValue",
+          "Comment": "Branch 1: Notify sales team (only for orders > $1000)",
+          "States": {
+            "CheckHighValue": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.orderTotal",
+                  "NumericGreaterThan": 1000,
+                  "Next": "NotifySalesTeam"
+                }
+              ],
+              "Default": "SkipSalesNotification"
+            },
+            "NotifySalesTeam": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:notify-sales-team",
+              "Parameters": {
+                "orderId.$": "$.orderId",
+                "orderTotal.$": "$.orderTotal",
+                "customerName.$": "$.customerName"
+              },
+              "ResultPath": "$.salesNotification",
+              "End": true
+            },
+            "SkipSalesNotification": {
+              "Type": "Pass",
+              "Comment": "Condition not met (order <= $1000) — skip this branch instantly",
+              "Result": { "skipped": true, "reason": "Order total <= $1000" },
+              "ResultPath": "$.salesNotification",
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "CheckInternational",
+          "Comment": "Branch 2: Notify customs (only for international orders)",
+          "States": {
+            "CheckInternational": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.isInternational",
+                  "BooleanEquals": true,
+                  "Next": "NotifyCustoms"
+                }
+              ],
+              "Default": "SkipCustomsNotification"
+            },
+            "NotifyCustoms": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:notify-customs",
+              "Parameters": {
+                "orderId.$": "$.orderId",
+                "shippingCountry.$": "$.shippingCountry",
+                "declaredValue.$": "$.orderTotal"
+              },
+              "ResultPath": "$.customsNotification",
+              "End": true
+            },
+            "SkipCustomsNotification": {
+              "Type": "Pass",
+              "Comment": "Condition not met (domestic order) — skip this branch instantly",
+              "Result": { "skipped": true, "reason": "Domestic order" },
+              "ResultPath": "$.customsNotification",
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SendCustomerConfirmation",
+          "Comment": "Branch 3: Customer confirmation (always runs — default path)",
+          "States": {
+            "SendCustomerConfirmation": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:send-order-confirmation",
+              "Parameters": {
+                "orderId.$": "$.orderId",
+                "customerEmail.$": "$.customerEmail",
+                "orderTotal.$": "$.orderTotal"
+              },
+              "ResultPath": "$.confirmationResult",
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": "$.notificationResults",
+      "Next": "NotificationsComplete"
+    },
+
+    "NotificationsComplete": {
+      "Type": "Succeed",
+      "Comment": "All active notification branches have completed (skipped branches completed instantly via Pass state)"
+    }
+  }
+}

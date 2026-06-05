@@ -1,0 +1,151 @@
+{
+  "Comment": "Migrated from Camunda BPMN: Process_MediaProcessing (Media Processing Workflow). Demonstrates Service Task → Lambda, Exclusive Gateway → Choice, Error Boundary → Catch, Timer Boundary → TimeoutSeconds.",
+  "StartAt": "ExtractMediaInfo",
+  "States": {
+    "ExtractMediaInfo": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:extract-media-info",
+      "Comment": "Migrated from Camunda external Service Task: extract-media-info. Timer boundary event (PT2M) → TimeoutSeconds. Error boundary event → Catch block.",
+      "Parameters": {
+        "workflowId.$": "$.workflowId",
+        "inputBucket.$": "$.inputBucket",
+        "inputKey.$": "$.inputKey"
+      },
+      "ResultPath": "$.mediaInfo",
+      "TimeoutSeconds": 120,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed", "States.Timeout"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "Next": "HandleError",
+          "ResultPath": "$.error",
+          "Comment": "Migrated from Timer Boundary Event: BoundaryEvent_ExtractTimeout (PT2M)"
+        },
+        {
+          "ErrorEquals": ["ExtractionFailed", "States.TaskFailed"],
+          "Next": "HandleError",
+          "ResultPath": "$.error",
+          "Comment": "Migrated from Error Boundary Event: BoundaryEvent_ExtractError (EXTRACTION_FAILED)"
+        }
+      ],
+      "Next": "CheckMediaType"
+    },
+    "CheckMediaType": {
+      "Type": "Choice",
+      "Comment": "Migrated from Camunda Exclusive Gateway: Gateway_MediaType. Condition expressions ${mediaType} → Choice rules on $.mediaInfo.mediaType.",
+      "Choices": [
+        {
+          "Variable": "$.mediaInfo.mediaType",
+          "StringEquals": "video",
+          "Next": "TranscodeVideo"
+        },
+        {
+          "Variable": "$.mediaInfo.mediaType",
+          "StringEquals": "audio",
+          "Next": "TranscodeAudio"
+        }
+      ],
+      "Default": "HandleUnsupportedMedia"
+    },
+    "TranscodeVideo": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:transcode-video",
+      "Comment": "Migrated from Camunda external Service Task: transcode-video. Error boundary event → Catch block.",
+      "Parameters": {
+        "workflowId.$": "$.workflowId",
+        "inputBucket.$": "$.inputBucket",
+        "inputKey.$": "$.inputKey",
+        "mediaInfo.$": "$.mediaInfo",
+        "outputBucket.$": "$.outputBucket"
+      },
+      "ResultPath": "$.transcodeResult",
+      "TimeoutSeconds": 600,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["TranscodeFailed", "States.TaskFailed", "States.Timeout"],
+          "Next": "HandleError",
+          "ResultPath": "$.error",
+          "Comment": "Migrated from Error Boundary Event: BoundaryEvent_VideoError (TRANSCODE_FAILED)"
+        }
+      ],
+      "Next": "WorkflowComplete"
+    },
+    "TranscodeAudio": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:transcode-audio",
+      "Comment": "Migrated from Camunda external Service Task: transcode-audio. Error boundary event → Catch block.",
+      "Parameters": {
+        "workflowId.$": "$.workflowId",
+        "inputBucket.$": "$.inputBucket",
+        "inputKey.$": "$.inputKey",
+        "mediaInfo.$": "$.mediaInfo",
+        "outputBucket.$": "$.outputBucket"
+      },
+      "ResultPath": "$.transcodeResult",
+      "TimeoutSeconds": 600,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["TranscodeFailed", "States.TaskFailed", "States.Timeout"],
+          "Next": "HandleError",
+          "ResultPath": "$.error",
+          "Comment": "Migrated from Error Boundary Event: BoundaryEvent_AudioError (TRANSCODE_FAILED)"
+        }
+      ],
+      "Next": "WorkflowComplete"
+    },
+    "HandleUnsupportedMedia": {
+      "Type": "Pass",
+      "Comment": "Migrated from Camunda Service Task: handle-unsupported → default path from Exclusive Gateway.",
+      "Result": {
+        "error": "UnsupportedMediaType",
+        "message": "Media type not supported for transcoding"
+      },
+      "ResultPath": "$.error",
+      "Next": "ProcessingFailed"
+    },
+    "HandleError": {
+      "Type": "Pass",
+      "Comment": "Migrated from Camunda Service Task: handle-error. Consolidates error boundary events from extraction and transcoding tasks.",
+      "Parameters": {
+        "workflowId.$": "$.workflowId",
+        "error.$": "$.error",
+        "failedAt.$": "$$.State.EnteredTime"
+      },
+      "Next": "ProcessingFailed"
+    },
+    "ProcessingFailed": {
+      "Type": "Fail",
+      "Comment": "Migrated from Camunda Error End Event: EndEvent_Error (PROCESSING_FAILED).",
+      "Error": "ProcessingFailed",
+      "Cause": "Media processing workflow failed. Check execution history for details."
+    },
+    "WorkflowComplete": {
+      "Type": "Succeed",
+      "Comment": "Migrated from Camunda End Event: EndEvent_Success (Processing Complete)."
+    }
+  },
+  "TimeoutSeconds": 900
+}

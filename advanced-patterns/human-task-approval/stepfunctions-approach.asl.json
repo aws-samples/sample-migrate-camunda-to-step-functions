@@ -1,0 +1,105 @@
+{
+  "Comment": "Human Task Approval Pattern — Step Functions equivalent of Camunda User Task. Uses .waitForTaskToken to pause execution until a human responds via API Gateway callback. You must build the approval UI yourself.",
+  "StartAt": "RequestManagerApproval",
+  "States": {
+    "RequestManagerApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Comment": "Migrated from Camunda User Task: Task_ManagerApproval. Pauses execution and sends a task token to the approval system. Execution resumes when SendTaskSuccess/SendTaskFailure is called with this token.",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:send-approval-request",
+        "Payload": {
+          "taskToken.$": "$$.Task.Token",
+          "expenseId.$": "$.expenseId",
+          "submitter.$": "$.submitter",
+          "amount.$": "$.amount",
+          "description.$": "$.description",
+          "approver.$": "$.approver"
+        }
+      },
+      "ResultPath": "$.approvalResult",
+      "TimeoutSeconds": 259200,
+      "Comment": "3-day timeout (P3D in Camunda). After timeout, routes to escalation.",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "Next": "HandleEscalation",
+          "ResultPath": "$.error",
+          "Comment": "Migrated from non-interrupting timer boundary event (P3D). Note: in Step Functions this CANCELS the task (interrupting). See non-interrupting-reminder pattern for the non-canceling version."
+        },
+        {
+          "ErrorEquals": ["TaskRejected"],
+          "Next": "NotifyRejection",
+          "ResultPath": "$.approvalResult"
+        }
+      ],
+      "Next": "CheckDecision"
+    },
+
+    "CheckDecision": {
+      "Type": "Choice",
+      "Comment": "Migrated from Camunda Exclusive Gateway: Gateway_Decision",
+      "Choices": [
+        {
+          "Variable": "$.approvalResult.decision",
+          "StringEquals": "approved",
+          "Next": "ProcessPayment"
+        },
+        {
+          "Variable": "$.approvalResult.decision",
+          "StringEquals": "rejected",
+          "Next": "NotifyRejection"
+        }
+      ],
+      "Default": "NotifyRejection"
+    },
+
+    "ProcessPayment": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:process-expense-payment",
+      "Parameters": {
+        "expenseId.$": "$.expenseId",
+        "amount.$": "$.amount",
+        "approvedBy.$": "$.approvalResult.approvedBy"
+      },
+      "Next": "ExpensePaid"
+    },
+
+    "NotifyRejection": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:notify-expense-rejection",
+      "Parameters": {
+        "expenseId.$": "$.expenseId",
+        "submitter.$": "$.submitter",
+        "reason.$": "$.approvalResult.comments"
+      },
+      "Next": "ExpenseRejected"
+    },
+
+    "HandleEscalation": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:escalate-approval",
+      "Comment": "Migrated from timer boundary event escalation. In Camunda this was non-interrupting (task stays open). In Step Functions, timeout cancels the task, so we restart the approval with a higher-level approver.",
+      "Parameters": {
+        "expenseId.$": "$.expenseId",
+        "originalApprover.$": "$.approver",
+        "submitter.$": "$.submitter"
+      },
+      "Next": "ExpenseEscalated"
+    },
+
+    "ExpensePaid": {
+      "Type": "Succeed"
+    },
+
+    "ExpenseRejected": {
+      "Type": "Succeed"
+    },
+
+    "ExpenseEscalated": {
+      "Type": "Succeed",
+      "Comment": "In production, this would loop back to RequestManagerApproval with a new approver"
+    }
+  },
+  "TimeoutSeconds": 604800
+}

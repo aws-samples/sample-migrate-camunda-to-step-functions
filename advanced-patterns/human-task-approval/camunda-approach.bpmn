@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  id="Definitions_HumanTask"
+                  targetNamespace="http://bpmn.io/schema/bpmn">
+
+  <!--
+    Camunda Human Task Pattern: Expense Approval
+    
+    In Camunda, User Tasks are first-class citizens:
+    1. The engine creates a task in Tasklist
+    2. Users claim and complete tasks via the Tasklist UI
+    3. The engine resumes the process with the user's decision
+    
+    Camunda provides: Tasklist UI, task assignment, forms, delegation,
+    due dates, follow-up dates, and task history — all out of the box.
+    
+    Step Functions has NONE of this built-in.
+  -->
+
+  <bpmn:process id="Process_ExpenseApproval" name="Expense Approval" isExecutable="true">
+
+    <bpmn:startEvent id="Start" name="Expense Submitted">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- User Task: Manager reviews and approves/rejects -->
+    <bpmn:userTask id="Task_ManagerApproval" name="Manager Approval"
+                   camunda:assignee="${submitter.manager}"
+                   camunda:dueDate="${dateTime().plusDays(3)}">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+      <bpmn:extensionElements>
+        <camunda:formData>
+          <camunda:formField id="decision" label="Decision" type="enum">
+            <camunda:value id="approved" name="Approve" />
+            <camunda:value id="rejected" name="Reject" />
+          </camunda:formField>
+          <camunda:formField id="comments" label="Comments" type="string" />
+        </camunda:formData>
+      </bpmn:extensionElements>
+    </bpmn:userTask>
+
+    <!-- Timer boundary: escalate if not completed in 3 days -->
+    <bpmn:boundaryEvent id="Timer_Escalation" cancelActivity="false"
+                        attachedToRef="Task_ManagerApproval">
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration>P3D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+      <bpmn:outgoing>Flow_Escalate</bpmn:outgoing>
+    </bpmn:boundaryEvent>
+
+    <bpmn:serviceTask id="Task_SendEscalation" name="Send Escalation Email"
+                      camunda:type="external" camunda:topic="send-escalation">
+      <bpmn:incoming>Flow_Escalate</bpmn:incoming>
+    </bpmn:serviceTask>
+
+    <!-- Gateway: Approved or Rejected? -->
+    <bpmn:exclusiveGateway id="Gateway_Decision" name="Approved?">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approved</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Rejected</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="Task_ProcessPayment" name="Process Payment"
+                      camunda:type="external" camunda:topic="process-payment">
+      <bpmn:incoming>Flow_Approved</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_NotifyRejection" name="Notify Rejection"
+                      camunda:type="external" camunda:topic="notify-rejection">
+      <bpmn:incoming>Flow_Rejected</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End_Approved" name="Expense Paid">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:endEvent id="End_Rejected" name="Expense Rejected">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- Sequence Flows -->
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="Task_ManagerApproval" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Task_ManagerApproval" targetRef="Gateway_Decision" />
+    <bpmn:sequenceFlow id="Flow_Escalate" sourceRef="Timer_Escalation" targetRef="Task_SendEscalation" />
+    <bpmn:sequenceFlow id="Flow_Approved" sourceRef="Gateway_Decision" targetRef="Task_ProcessPayment">
+      <bpmn:conditionExpression>${decision == 'approved'}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Rejected" sourceRef="Gateway_Decision" targetRef="Task_NotifyRejection">
+      <bpmn:conditionExpression>${decision == 'rejected'}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="Task_ProcessPayment" targetRef="End_Approved" />
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="Task_NotifyRejection" targetRef="End_Rejected" />
+
+  </bpmn:process>
+
+</bpmn:definitions>

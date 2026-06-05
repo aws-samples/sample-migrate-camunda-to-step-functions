@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  id="Definitions_Reminder"
+                  targetNamespace="http://bpmn.io/schema/bpmn">
+
+  <!--
+    Camunda Non-Interrupting Timer Pattern: Document Review with Reminders
+    
+    In Camunda, a non-interrupting timer boundary event:
+    1. Fires after the specified duration
+    2. Does NOT cancel the attached task
+    3. The task continues executing while the timer path runs
+    4. Can fire multiple times (with repeating timers: R3/PT1H)
+    
+    Use case: Send a reminder email every hour while a document review
+    is pending, without canceling the review task.
+    
+    Step Functions has NO equivalent of "fire but don't cancel."
+    The workaround uses a Parallel state with a race condition.
+  -->
+
+  <bpmn:process id="Process_DocumentReview" name="Document Review with Reminders" isExecutable="true">
+
+    <bpmn:startEvent id="Start" name="Review Requested">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- The main task: reviewer reviews the document -->
+    <bpmn:userTask id="Task_ReviewDocument" name="Review Document"
+                   camunda:assignee="${reviewer}">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <!-- Non-interrupting timer: fires every hour, does NOT cancel the review -->
+    <bpmn:boundaryEvent id="Timer_Reminder" cancelActivity="false"
+                        attachedToRef="Task_ReviewDocument">
+      <bpmn:timerEventDefinition>
+        <!-- R3 = repeat 3 times, PT1H = every 1 hour -->
+        <bpmn:timeCycle>R3/PT1H</bpmn:timeCycle>
+      </bpmn:timerEventDefinition>
+      <bpmn:outgoing>Flow_Reminder</bpmn:outgoing>
+    </bpmn:boundaryEvent>
+
+    <!-- Send reminder (runs in parallel with the review task) -->
+    <bpmn:serviceTask id="Task_SendReminder" name="Send Reminder"
+                      camunda:type="external" camunda:topic="send-reminder">
+      <bpmn:incoming>Flow_Reminder</bpmn:incoming>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="End" name="Review Complete">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="Start" targetRef="Task_ReviewDocument" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Task_ReviewDocument" targetRef="End" />
+    <bpmn:sequenceFlow id="Flow_Reminder" sourceRef="Timer_Reminder" targetRef="Task_SendReminder" />
+
+  </bpmn:process>
+
+</bpmn:definitions>
